@@ -124,6 +124,8 @@ class LLMService:
         self.conn, self.client = conn, client
         self.cache_dir = Path(cache_dir) if cache_dir else config.CACHE_DIR
         self.use_disk_cache = not isinstance(client, FakeLLM)
+        self.enforce_cap = True   # batch/eval replays of recorded responses turn these two off
+        self.record = True
 
     @property
     def mode(self) -> str:
@@ -155,7 +157,7 @@ class LLMService:
     def call(self, purpose: str, prompt_version: str, system: str, user: str, max_tokens: int,
              invoice_id: str | None = None) -> LLMResult:
         cap = int(db.get_setting(self.conn, "llm_daily_call_cap"))
-        if observe.llm_calls_today(self.conn) >= cap:
+        if self.enforce_cap and observe.llm_calls_today(self.conn) >= cap:
             observe.log_event(self.conn, invoice_id, "GUARD_FIRED", outcome="LLM_CAP_REACHED",
                               detail={"guard": "llm_daily_call_cap", "cap": cap})
             raise LLMCapReached(f"Daily LLM call cap ({cap}) reached")
@@ -172,7 +174,8 @@ class LLMService:
             self._write(key, rec)
         latency = (time.perf_counter() - t0) * 1000
         cost = 0.0 if hit else estimate_cost(rec["input_tokens"], rec["output_tokens"])
-        observe.log_llm_call(self.conn, invoice_id, purpose, prompt_version, rec["model"], rec["input_tokens"],
-                             rec["output_tokens"], latency, cost, hit, "ok")
+        if self.record:
+            observe.log_llm_call(self.conn, invoice_id, purpose, prompt_version, rec["model"], rec["input_tokens"],
+                                 rec["output_tokens"], latency, cost, hit, "ok")
         return LLMResult(rec["text"], rec["input_tokens"], rec["output_tokens"], latency, hit, rec["model"],
                          prompt_version, cost)

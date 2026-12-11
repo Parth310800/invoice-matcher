@@ -151,3 +151,25 @@ def evaluate_stored(conn: sqlite3.Connection, invoice_id: str, model=None, param
     inv["signals"]["injection_hits"] = trigger.injection_scan(t["text"]) if t else []
     ctx = da.build_context(conn, inv, params, seq=inv["seq"])
     return decide.decide(invoice_id, inv, ctx, params, model)
+
+
+def evaluate_stored_via_llm(conn: sqlite3.Connection, svc: LLMService, invoice_id: str, model=None, params: dict | None = None):
+    """Like evaluate_stored, but the fields come from (cached) LLM extraction of the invoice text.
+
+    Returns (Decision, ExtractionOutcome | None). Nothing is persisted or paid. Raises LLMUnavailable on a cache miss.
+    """
+    params = params or db.effective_params(conn)
+    seed = da.invoice_record(conn, invoice_id)
+    t = da.seed_text(invoice_id)
+    clean = trigger.sanitize_text(t["text"])
+    hits = trigger.injection_scan(clean)
+    try:
+        out = extract.extract_invoice(svc, clean, invoice_id)
+    except LLMCapReached:
+        return decide.failed_extraction(invoice_id, "LLM_CAP_REACHED", "cap"), None
+    if not out.ok:
+        extra = [Reason("INJECTION_PATTERN", "scan", "rule")] if hits else []
+        return decide.failed_extraction(invoice_id, "EXTRACTION_FAILED", out.error or "", extra), out
+    inv = extract.to_invoice(out.extraction, clean, invoice_id)
+    ctx = da.build_context(conn, inv, params, seq=seed["seq"])
+    return decide.decide(invoice_id, inv, ctx, params, model), out

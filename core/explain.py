@@ -44,7 +44,7 @@ def template_explanation(data: dict) -> dict:
                f"{data['route']}. Reasons: {why}. Review these points before deciding.")
     email = (f"Hello,\n\nWe are reviewing invoice {data['invoice_number']} for ${data['total']:,.2f}. "
              f"Before we can process it we need your help with the following: "
-             + "; ".join(r["meaning"].lower() for r in data["reasons"]) +
+             + "; ".join(r["meaning"] for r in data["reasons"]) +
              ".\nCould you please confirm or send a corrected invoice?\n\nThank you,\n"
              f"Accounts Payable, {data['company']}")
     return {"summary": summary, "vendor_email": email}

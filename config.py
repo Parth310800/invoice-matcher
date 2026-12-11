@@ -58,7 +58,7 @@ DAILY_AUTOPAY_CAP = 25000.0
 # ---------------------------------------------------------------- observe
 AUDIT_SAMPLE_SIZE = 25                       # auto-approved invoices spot-checked weekly
 AUDIT_MIN_REVIEWED_FOR_STOP = 20             # do not trip the stop on a tiny sample
-STOP_THRESHOLD_FALSE_APPROVE_RATE = 0.10     # set from eval/run_eval.py (see docs/REPORT_INPUTS.md)
+STOP_THRESHOLD_FALSE_APPROVE_RATE = 0.06     # from eval/run_eval.py: stop when >= 2 of 25 audited auto-approvals are wrong
 
 # ---------------------------------------------------------------- LLM
 LLM_MODEL = "claude-haiku-5-5"   # cheap + fast; verify against the current Anthropic model list
@@ -88,7 +88,15 @@ def get_api_key() -> str | None:
     key = os.environ.get("ANTHROPIC_API_KEY")
     if key:
         return key
-    try:  # st.secrets raises if no secrets file exists
+    try:  # only inside a running Streamlit app; st.secrets also raises if no secrets file exists
+        from streamlit.runtime.scriptrunner import get_script_run_ctx
+
+        if get_script_run_ctx() is None:
+            return None
+        # touching st.secrets with no secrets file makes Streamlit paint a red error box, so look first
+        if not any(p.exists() for p in (Path.home() / ".streamlit" / "secrets.toml", Path.cwd() / ".streamlit" / "secrets.toml",
+                                         ROOT / ".streamlit" / "secrets.toml")):
+            return None
         import streamlit as st
 
         return st.secrets.get("ANTHROPIC_API_KEY")  # type: ignore[no-any-return]
