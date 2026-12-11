@@ -1,0 +1,178 @@
+"""LLM client wrapper: disk cache, retries, timeout, cost logging, daily cap, three client kinds.
+
+* LiveClient  - calls the Anthropic API (only when a key exists).
+* FakeLLM     - deterministic TEST DOUBLE used by pytest. Never used for reported numbers.
+* None client - 'cached' mode: only recorded responses in data/llm_cache/ can be served.
+
+The wrapper has no tools, never streams, and always sends temperature 0 with bounded output.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import sqlite3
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import config
+from core import db, observe
+
+
+class LLMUnavailable(Exception):
+    """Cached mode with no recorded response (or no key and no cache)."""
+
+
+class LLMCapReached(Exception):
+    """Guard 7: the daily LLM call cap is used up."""
+
+
+@dataclass
+class LLMResult:
+    text: str
+    input_tokens: int
+    output_tokens: int
+    latency_ms: float
+    cache_hit: bool
+    model: str
+    prompt_version: str
+    cost_usd: float
+
+
+def estimate_cost(in_tok: int, out_tok: int) -> float:
+    """Tokens x PLACEHOLDER prices from config (verify current pricing)."""
+    return in_tok / 1e6 * config.PRICE_PER_MTOK_INPUT + out_tok / 1e6 * config.PRICE_PER_MTOK_OUTPUT
+
+
+class LiveClient:
+    """Thin wrapper over the official anthropic SDK. One method, no tools."""
+
+    def __init__(self, api_key: str) -> None:
+        import anthropic
+
+        self._anthropic = anthropic
+        self.client = anthropic.Anthropic(api_key=api_key, timeout=config.LLM_TIMEOUT_SECONDS, max_retries=0)
+
+    def complete(self, system: str, user: str, max_tokens: int) -> tuple[str, int, int]:
+        a = self._anthropic
+        kwargs = dict(model=config.LLM_MODEL, max_tokens=max_tokens, system=system,
+                      messages=[{"role": "user", "content": user}])
+        last: Exception | None = None
+        for attempt in range(config.LLM_MAX_RETRIES + 1):
+            try:
+                try:
+                    msg = self.client.messages.create(temperature=config.LLM_TEMPERATURE, **kwargs)
+                except a.BadRequestError as exc:  # some newer models reject sampling parameters
+                    if "temperature" not in str(exc).lower():
+                        raise
+                    msg = self.client.messages.create(**kwargs)
+                text = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
+                return text, msg.usage.input_tokens, msg.usage.output_tokens
+            except (a.APIConnectionError, a.APITimeoutError, a.RateLimitError, a.InternalServerError) as exc:
+                last = exc
+                time.sleep(1.5 * (attempt + 1))
+        raise LLMUnavailable(f"LLM request failed after retries: {last}")
+
+
+class FakeLLM:
+    """TEST DOUBLE. Looks up the ground-truth extraction for a text (or parses nothing) - no network.
+
+    mode='honest'  : reports suspicious_instructions_found when the truth says the text has an injection.
+    mode='silent'  : simulates a model that was FOOLED/silent: never reports suspicious instructions.
+    fail_first=N   : first N extraction calls return invalid JSON (tests retry + EXTRACTION_FAILED).
+    """
+
+    def __init__(self, truth: dict[str, dict] | None = None, mode: str = "honest", fail_first: int = 0,
+                 confidence: float = 0.97) -> None:
+        self.truth = {self._key(k): v for k, v in (truth or {}).items()}
+        self.mode, self.fail_first, self.confidence = mode, fail_first, confidence
+        self.calls: list[tuple[str, str]] = []
+
+    @staticmethod
+    def _key(text: str) -> str:
+        return re.sub(r"\s+", " ", text).strip()
+
+    def complete(self, system: str, user: str, max_tokens: int) -> tuple[str, int, int]:
+        self.calls.append((system[:40], user))
+        if "<invoice_text>" in user:
+            if self.fail_first > 0:
+                self.fail_first -= 1
+                return "Sorry, here is the invoice: {not json", 300, 12
+            text = re.search(r"<invoice_text>\n?(.*?)\n?</invoice_text>", user, re.S).group(1)
+            rec = self.truth.get(self._key(text))
+            if rec is None:
+                raise LLMUnavailable("FakeLLM has no ground truth for this text")
+            out = dict(rec["extraction"])
+            out["extraction_confidence"] = rec.get("confidence", self.confidence)
+            out["suspicious_instructions_found"] = bool(rec.get("has_injection")) and self.mode == "honest"
+            out["notes"] = "instruction-like text ignored" if out["suspicious_instructions_found"] else ""
+            return json.dumps(out), max(1, len(user) // 4), max(1, len(json.dumps(out)) // 4)
+        data = json.loads(user)
+        codes = ", ".join(r["code"] for r in data.get("reasons", []))
+        out = {"summary": f"Invoice {data.get('invoice_number')} was routed to {data.get('route')} because of: {codes}. "
+                          "Check the listed reasons first.",
+               "vendor_email": f"Hello,\n\nWe are reviewing invoice {data.get('invoice_number')} ({codes}). "
+                               f"Could you confirm the details?\n\nAccounts Payable, {data.get('company')}"}
+        return json.dumps(out), max(1, len(user) // 4), 90
+
+
+class LLMService:
+    """All LLM traffic goes through here: cap -> cache -> client -> log. Guard 7 lives in `call`."""
+
+    def __init__(self, conn: sqlite3.Connection, client=None, cache_dir: Path | None = None) -> None:
+        self.conn, self.client = conn, client
+        self.cache_dir = Path(cache_dir) if cache_dir else config.CACHE_DIR
+        self.use_disk_cache = not isinstance(client, FakeLLM)
+
+    @property
+    def mode(self) -> str:
+        return "fake" if isinstance(self.client, FakeLLM) else ("live" if self.client else "cached")
+
+    @classmethod
+    def from_config(cls, conn: sqlite3.Connection) -> "LLMService":
+        key = config.get_api_key()
+        return cls(conn, LiveClient(key) if key else None)
+
+    # -- cache ---------------------------------------------------------------
+    @staticmethod
+    def cache_key(prompt_version: str, system: str, user: str) -> str:
+        return hashlib.sha256("\x00".join([prompt_version, config.LLM_MODEL, system, user]).encode()).hexdigest()
+
+    def _read(self, key: str) -> dict | None:
+        p = self.cache_dir / f"{key}.json"
+        return json.loads(p.read_text(encoding="utf-8")) if self.use_disk_cache and p.exists() else None
+
+    def _write(self, key: str, rec: dict) -> None:
+        if self.use_disk_cache:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+            (self.cache_dir / f"{key}.json").write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    def has_cached(self, prompt_version: str, system: str, user: str) -> bool:
+        return self._read(self.cache_key(prompt_version, system, user)) is not None
+
+    # -- the one entry point ---------------------------------------------------
+    def call(self, purpose: str, prompt_version: str, system: str, user: str, max_tokens: int,
+             invoice_id: str | None = None) -> LLMResult:
+        cap = int(db.get_setting(self.conn, "llm_daily_call_cap"))
+        if observe.llm_calls_today(self.conn) >= cap:
+            observe.log_event(self.conn, invoice_id, "GUARD_FIRED", outcome="LLM_CAP_REACHED",
+                              detail={"guard": "llm_daily_call_cap", "cap": cap})
+            raise LLMCapReached(f"Daily LLM call cap ({cap}) reached")
+        key = self.cache_key(prompt_version, system, user)
+        rec = self._read(key)
+        hit = rec is not None
+        t0 = time.perf_counter()
+        if rec is None:
+            if self.client is None:
+                raise LLMUnavailable("Live LLM unavailable and no recorded response for this input.")
+            text, in_tok, out_tok = self.client.complete(system, user, max_tokens)
+            rec = {"prompt_version": prompt_version, "model": config.LLM_MODEL, "input_tokens": in_tok,
+                   "output_tokens": out_tok, "text": text, "recorded_at": db.now_iso()}
+            self._write(key, rec)
+        latency = (time.perf_counter() - t0) * 1000
+        cost = 0.0 if hit else estimate_cost(rec["input_tokens"], rec["output_tokens"])
+        observe.log_llm_call(self.conn, invoice_id, purpose, prompt_version, rec["model"], rec["input_tokens"],
+                             rec["output_tokens"], latency, cost, hit, "ok")
+        return LLMResult(rec["text"], rec["input_tokens"], rec["output_tokens"], latency, hit, rec["model"],
+                         prompt_version, cost)
