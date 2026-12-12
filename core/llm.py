@@ -75,6 +75,48 @@ class LiveClient:
         raise LLMUnavailable(f"LLM request failed after retries: {last}")
 
 
+class OllamaClient:
+    """Free local LLM through Ollama's HTTP API (no key, no internet). Same interface as LiveClient."""
+
+    def __init__(self, model: str | None = None, url: str | None = None) -> None:
+        self.model, self.url = model or config.OLLAMA_MODEL, (url or config.OLLAMA_URL).rstrip("/")
+
+    @staticmethod
+    def installed_models(url: str | None = None, timeout: float = 0.7) -> list[str]:
+        """Names of pulled models, or [] when Ollama is not running."""
+        import urllib.request
+
+        try:
+            with urllib.request.urlopen((url or config.OLLAMA_URL).rstrip("/") + "/api/tags", timeout=timeout) as r:
+                return [m["name"] for m in json.loads(r.read())["models"]]
+        except Exception:
+            return []
+
+    @classmethod
+    def detect(cls) -> "OllamaClient | None":
+        """A client for the preferred model if Ollama is up and has at least one model pulled."""
+        names = cls.installed_models()
+        if not names:
+            return None
+        want = config.OLLAMA_MODEL
+        pick = want if want in names else next((n for n in names if n.split(":")[0] == want.split(":")[0]), names[0])
+        return cls(pick)
+
+    def complete(self, system: str, user: str, max_tokens: int) -> tuple[str, int, int]:
+        import urllib.request
+
+        body = {"model": self.model, "stream": False, "format": "json",
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                "options": {"temperature": 0, "num_predict": max_tokens, "num_ctx": 4096}}
+        req = urllib.request.Request(self.url + "/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=config.OLLAMA_TIMEOUT_SECONDS) as r:
+                d = json.loads(r.read())
+        except Exception as exc:
+            raise LLMUnavailable(f"Ollama request failed: {exc}") from exc
+        return d["message"]["content"], int(d.get("prompt_eval_count", 0)), int(d.get("eval_count", 0))
+
+
 class FakeLLM:
     """TEST DOUBLE. Looks up the ground-truth extraction for a text (or parses nothing) - no network.
 
@@ -130,6 +172,9 @@ class LLMService:
         self.cache_dir = Path(cache_dir) if cache_dir else config.CACHE_DIR
         self.use_disk_cache = not isinstance(client, FakeLLM)
         self.write_cache = not isinstance(client, OFFLINE_TYPES)
+        self.model_name = getattr(client, "model", None) or config.LLM_MODEL
+        if isinstance(client, OllamaClient) and cache_dir is None:
+            self.cache_dir = config.LOCAL_CACHE_DIR
         self.enforce_cap = True   # batch/eval replays of recorded responses turn these two off
         self.record = True
 
@@ -137,6 +182,8 @@ class LLMService:
     def mode(self) -> str:
         if isinstance(self.client, FakeLLM):
             return "fake"
+        if isinstance(self.client, OllamaClient):
+            return "local"
         return "offline" if isinstance(self.client, OFFLINE_TYPES) else ("live" if self.client else "cached")
 
     @classmethod
@@ -144,12 +191,14 @@ class LLMService:
         key = config.get_api_key()
         from core.offline import OfflineExtractor
 
-        return cls(conn, LiveClient(key) if key else OfflineExtractor())  # no key: free offline parser
+        if key:
+            return cls(conn, LiveClient(key))
+        local = OllamaClient.detect()  # no key: free local LLM if Ollama is running, else the offline parser
+        return cls(conn, local) if local else cls(conn, OfflineExtractor())
 
     # -- cache ---------------------------------------------------------------
-    @staticmethod
-    def cache_key(prompt_version: str, system: str, user: str) -> str:
-        return hashlib.sha256("\x00".join([prompt_version, config.LLM_MODEL, system, user]).encode()).hexdigest()
+    def cache_key(self, prompt_version: str, system: str, user: str) -> str:
+        return hashlib.sha256("\x00".join([prompt_version, self.model_name, system, user]).encode()).hexdigest()
 
     def _read(self, key: str) -> dict | None:
         p = self.cache_dir / f"{key}.json"
@@ -179,11 +228,11 @@ class LLMService:
             if self.client is None:
                 raise LLMUnavailable("Live LLM unavailable and no recorded response for this input.")
             text, in_tok, out_tok = self.client.complete(system, user, max_tokens)
-            rec = {"prompt_version": prompt_version, "model": config.LLM_MODEL, "input_tokens": in_tok,
+            rec = {"prompt_version": prompt_version, "model": self.model_name, "input_tokens": in_tok,
                    "output_tokens": out_tok, "text": text, "recorded_at": db.now_iso()}
             self._write(key, rec)
         latency = (time.perf_counter() - t0) * 1000
-        cost = 0.0 if hit else estimate_cost(rec["input_tokens"], rec["output_tokens"])
+        cost = 0.0 if (hit or isinstance(self.client, OllamaClient)) else estimate_cost(rec["input_tokens"], rec["output_tokens"])
         if self.record:
             observe.log_llm_call(self.conn, invoice_id, purpose, prompt_version, rec["model"], rec["input_tokens"],
                                  rec["output_tokens"], latency, cost, hit, "ok")

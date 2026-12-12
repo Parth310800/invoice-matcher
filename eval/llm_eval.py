@@ -44,17 +44,28 @@ def score_one(ext: dict, truth: dict) -> dict[str, float]:
     return s
 
 
+def raise_(exc: BaseException):
+    raise exc
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--live", action="store_true")
+    ap.add_argument("--local", action="store_true", help="use a local Ollama model (free, no key)")
     ap.add_argument("--n", type=int, default=200)
     a = ap.parse_args()
     key = config.get_api_key()
-    if a.live and not key:
+    if a.live and not key and not a.local:
         raise SystemExit("--live needs ANTHROPIC_API_KEY")
     tmp = Path(tempfile.mkdtemp()) / "llm_eval.sqlite"
     conn = db.ensure_seeded(tmp)
-    svc = LLMService(conn, LiveClient(key) if a.live else None)
+    if a.local:
+        from core.llm import OllamaClient
+        client = OllamaClient.detect() or raise_(SystemExit("Ollama is not running or has no model pulled"))
+        a.live = True
+    else:
+        client = LiveClient(key) if a.live else None
+    svc = LLMService(conn, client)
     svc.enforce_cap = False
     svc.record = a.live
     model = M.load_model(conn)
@@ -87,7 +98,7 @@ def main() -> None:
         except LLMUnavailable:
             pass
     res = {"sample_size": len(ids), "n_with_recorded_response": len(ids) - skipped, "n_skipped_no_recording": skipped,
-           "live_calls_allowed": a.live, "model": config.LLM_MODEL, "prompt_version": config.EXTRACT_PROMPT_VERSION}
+           "live_calls_allowed": a.live, "model": svc.model_name, "backend": svc.mode, "prompt_version": config.EXTRACT_PROMPT_VERSION}
     if not rows and failed == 0:
         res["status"] = ("NOT RUN: no recorded LLM responses for the evaluation sample (cache empty, no API key). "
                          "Run `python -m eval.fill_cache` with ANTHROPIC_API_KEY, then rerun this script.")

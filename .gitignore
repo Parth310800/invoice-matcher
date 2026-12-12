@@ -8,3 +8,4 @@ __pycache__/
 *.key
 .venv/
 eval/outputs/dataset.pkl
+data/llm_cache_local/

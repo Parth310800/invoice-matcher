@@ -72,6 +72,11 @@ LLM_DAILY_CALL_CAP = 200         # every request (cache hit or live) counts
 EXTRACT_PROMPT_VERSION = "extract_v1"
 EXPLAIN_PROMPT_VERSION = "explain_v1"
 ALLOWED_UPLOAD_TYPES = ("txt", "pdf")
+# Local, free LLM via Ollama (used automatically when no API key is set and Ollama is running)
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
+OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "llama3.1:8b")
+OLLAMA_TIMEOUT_SECONDS = 240
+LOCAL_CACHE_DIR = DATA_DIR / "llm_cache_local"   # kept apart from the Anthropic recordings
 # PLACEHOLDER prices in USD per million tokens. VERIFY CURRENT PRICING before quoting cost numbers.
 PRICE_PER_MTOK_INPUT = 1.00
 PRICE_PER_MTOK_OUTPUT = 5.00

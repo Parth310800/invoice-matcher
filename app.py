@@ -40,6 +40,7 @@ def get_svc(conn) -> LLMService:
 
 def mode_badge(svc: LLMService) -> str:
     return {"live": f":green-background[LLM mode: LIVE ({config.LLM_MODEL})]",
+            "local": f":green-background[LLM mode: LOCAL (free, Ollama model {svc.model_name}; no key, no internet)]",
             "offline": ":blue-background[Mode: OFFLINE (free, no key): rule-based parser instead of an LLM; everything else is identical]",
             "cached": ":orange-background[LLM mode: CACHED (no API key: recorded responses only)]",
             "fake": ":violet-background[LLM mode: TEST DOUBLE]"}[svc.mode]
