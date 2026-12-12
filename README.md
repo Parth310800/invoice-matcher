@@ -15,7 +15,7 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-* **Without an API key** the app runs in **CACHED** mode (badge in the sidebar): LLM responses can only come from `data/llm_cache/`. Pasted text that is not in the cache shows "Live LLM unavailable; use a sample or the structured form", and the structured form works with zero extraction calls. *This repository ships with an empty cache* because it was built without a key; see "Fill the cache" below.
+* **Without an API key (free)** the app runs in **OFFLINE** mode (badge in the sidebar): a rule-based text parser (`core/offline.py`, not an LLM) stands in for the extraction call. Samples and pasted text in the formats the generator produces work end to end; text in other layouts goes to HUMAN_REVIEW. Recorded responses in `data/llm_cache/` are used first when present. This repository ships with an empty cache (built without a key). The parser cannot notice instructions in text, so in this mode the regex scan, bank-token check and rules are the injection defences.
 * **With a key** the app runs **LIVE** and records every response into `data/llm_cache/` (keyed by prompt version + model + input) so reruns are free and reproducible.
 
 ```powershell

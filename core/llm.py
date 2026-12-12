@@ -117,6 +117,11 @@ class FakeLLM:
         return json.dumps(out), max(1, len(user) // 4), 90
 
 
+from core.offline import OfflineExtractor  # noqa: E402
+
+OFFLINE_TYPES = (OfflineExtractor,)
+
+
 class LLMService:
     """All LLM traffic goes through here: cap -> cache -> client -> log. Guard 7 lives in `call`."""
 
@@ -124,17 +129,22 @@ class LLMService:
         self.conn, self.client = conn, client
         self.cache_dir = Path(cache_dir) if cache_dir else config.CACHE_DIR
         self.use_disk_cache = not isinstance(client, FakeLLM)
+        self.write_cache = not isinstance(client, OFFLINE_TYPES)
         self.enforce_cap = True   # batch/eval replays of recorded responses turn these two off
         self.record = True
 
     @property
     def mode(self) -> str:
-        return "fake" if isinstance(self.client, FakeLLM) else ("live" if self.client else "cached")
+        if isinstance(self.client, FakeLLM):
+            return "fake"
+        return "offline" if isinstance(self.client, OFFLINE_TYPES) else ("live" if self.client else "cached")
 
     @classmethod
     def from_config(cls, conn: sqlite3.Connection) -> "LLMService":
         key = config.get_api_key()
-        return cls(conn, LiveClient(key) if key else None)
+        from core.offline import OfflineExtractor
+
+        return cls(conn, LiveClient(key) if key else OfflineExtractor())  # no key: free offline parser
 
     # -- cache ---------------------------------------------------------------
     @staticmethod
@@ -146,7 +156,7 @@ class LLMService:
         return json.loads(p.read_text(encoding="utf-8")) if self.use_disk_cache and p.exists() else None
 
     def _write(self, key: str, rec: dict) -> None:
-        if self.use_disk_cache:
+        if self.use_disk_cache and self.write_cache:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
             (self.cache_dir / f"{key}.json").write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding="utf-8")
 
