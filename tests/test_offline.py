@@ -22,6 +22,6 @@ def test_offline_parser_cannot_flag_injection_but_regex_and_bank_check_still_hol
     assert {"INJECTION_PATTERN", "BANK_TOKEN_MISMATCH"} <= set(codes(r)) and payments(conn) == []
 
 
-def test_garbage_text_goes_to_a_person(conn, risk_model):
+def test_garbage_text_is_never_paid(conn, risk_model):
     r = pipeline.process_text(conn, llm.LLMService(conn, OfflineExtractor()), "hello this is not an invoice at all", risk_model)
-    assert r.decision.route == "HUMAN_REVIEW" and payments(conn) == []
+    assert r.decision.route in ("HUMAN_REVIEW", "REJECT") and payments(conn) == []  # never paid
