@@ -12,7 +12,7 @@ import streamlit as st
 
 import config
 from core import act, data_access as da, db, observe, pipeline, samples
-from core.llm import LLMService
+from core.llm import GeminiClient, LLMService
 from core.model import load_model
 from core.types import REASON_TEXT, ROUTES
 
@@ -35,11 +35,15 @@ def get_conn():
 def get_svc(conn) -> LLMService:
     """Live client when a key exists, otherwise cached mode. Tests inject a FakeLLM via session_state."""
     override = st.session_state.get("_llm_client_override")
-    return LLMService(conn, override) if override is not None else LLMService.from_config(conn)
+    if override is not None:
+        return LLMService(conn, override)
+    own = (st.session_state.get("user_gemini_key") or "").strip()  # held in this browser session only
+    return LLMService(conn, GeminiClient(own)) if own else LLMService.from_config(conn)
 
 
 def mode_badge(svc: LLMService) -> str:
-    return {"live": f":green-background[LLM mode: LIVE ({config.LLM_MODEL})]",
+    return {"gemini": f":green-background[LLM mode: GEMINI ({svc.model_name})]",
+            "live": f":green-background[LLM mode: LIVE ({config.LLM_MODEL})]",
             "local": f":green-background[LLM mode: LOCAL (free, Ollama model {svc.model_name}; no key, no internet)]",
             "offline": ":blue-background[Mode: OFFLINE (free, no key): rule-based parser instead of an LLM; everything else is identical]",
             "cached": ":orange-background[LLM mode: CACHED (no API key: recorded responses only)]",
@@ -388,6 +392,10 @@ def page_settings(conn, svc: LLMService) -> None:
 
 # ------------------------------------------------------------------ main
 def main() -> None:
+    with st.sidebar:
+        st.text_input("Your Gemini API key (optional)", type="password", key="user_gemini_key",
+                      help="Free key from aistudio.google.com. Kept only for this browser session, never saved or logged.")
+        st.caption("Demo data only: Google may use free-tier content to improve its products.")
     conn = get_conn()
     svc = get_svc(conn)
     with st.sidebar:

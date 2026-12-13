@@ -117,6 +117,49 @@ class OllamaClient:
         return d["message"]["content"], int(d.get("prompt_eval_count", 0)), int(d.get("eval_count", 0))
 
 
+class GeminiClient:
+    """Google Gemini over plain HTTPS (free tier available). Same interface as LiveClient, no tools."""
+
+    def __init__(self, api_key: str, model: str | None = None, url: str | None = None) -> None:
+        self._key, self.model = api_key.strip(), model or config.GEMINI_MODEL
+        self.url = (url or config.GEMINI_URL).rstrip("/")
+
+    def complete(self, system: str, user: str, max_tokens: int) -> tuple[str, int, int]:
+        import urllib.error
+        import urllib.request
+
+        gen = {"temperature": config.LLM_TEMPERATURE, "maxOutputTokens": max(max_tokens, 4096),
+               "responseMimeType": "application/json", "thinkingConfig": {"thinkingLevel": "MINIMAL"}}
+        body = {"systemInstruction": {"parts": [{"text": system}]},
+                "contents": [{"role": "user", "parts": [{"text": user}]}], "generationConfig": gen}
+        last = "no attempt"
+        for attempt in range(config.LLM_MAX_RETRIES + 2):
+            req = urllib.request.Request(f"{self.url}/{self.model}:generateContent", json.dumps(body).encode(),
+                                         {"Content-Type": "application/json", "x-goog-api-key": self._key})
+            try:
+                with urllib.request.urlopen(req, timeout=config.LLM_TIMEOUT_SECONDS) as r:
+                    d = json.loads(r.read())
+                parts = d["candidates"][0]["content"]["parts"]
+                u = d.get("usageMetadata", {})
+                return ("".join(p.get("text", "") for p in parts if not p.get("thought")), int(u.get("promptTokenCount", 0)),
+                        int(u.get("candidatesTokenCount", 0)) + int(u.get("thoughtsTokenCount", 0)))
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", "replace")[:200]
+                last = f"HTTP {exc.code}: {detail}"
+                if exc.code == 400 and "thinking" in detail.lower() and "thinkingConfig" in gen:
+                    gen.pop("thinkingConfig")  # some models reject it
+                    continue
+                if exc.code not in (429, 500, 502, 503, 504):
+                    break
+                time.sleep(2 * (attempt + 1))
+            except (KeyError, IndexError):
+                return "", 0, 0  # blocked or empty reply: schema check fails closed
+            except Exception as exc:
+                last = str(exc)
+                time.sleep(2)
+        raise LLMUnavailable(f"Gemini request failed ({last})")
+
+
 class FakeLLM:
     """TEST DOUBLE. Looks up the ground-truth extraction for a text (or parses nothing) - no network.
 
@@ -182,6 +225,8 @@ class LLMService:
     def mode(self) -> str:
         if isinstance(self.client, FakeLLM):
             return "fake"
+        if isinstance(self.client, GeminiClient):
+            return "gemini"
         if isinstance(self.client, OllamaClient):
             return "local"
         return "offline" if isinstance(self.client, OFFLINE_TYPES) else ("live" if self.client else "cached")
@@ -193,6 +238,9 @@ class LLMService:
 
         if key:
             return cls(conn, LiveClient(key))
+        gemini = config.get_api_key("GEMINI_API_KEY")
+        if gemini:
+            return cls(conn, GeminiClient(gemini))
         local = OllamaClient.detect()  # no key: free local LLM if Ollama is running, else the offline parser
         return cls(conn, local) if local else cls(conn, OfflineExtractor())
 
@@ -232,7 +280,7 @@ class LLMService:
                    "output_tokens": out_tok, "text": text, "recorded_at": db.now_iso()}
             self._write(key, rec)
         latency = (time.perf_counter() - t0) * 1000
-        cost = 0.0 if (hit or isinstance(self.client, OllamaClient)) else estimate_cost(rec["input_tokens"], rec["output_tokens"])
+        cost = 0.0 if (hit or isinstance(self.client, (OllamaClient, GeminiClient))) else estimate_cost(rec["input_tokens"], rec["output_tokens"])
         if self.record:
             observe.log_llm_call(self.conn, invoice_id, purpose, prompt_version, rec["model"], rec["input_tokens"],
                                  rec["output_tokens"], latency, cost, hit, "ok")

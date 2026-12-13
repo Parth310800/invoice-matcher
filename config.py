@@ -77,6 +77,10 @@ OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "llama3.1:8b")
 OLLAMA_TIMEOUT_SECONDS = 240
 LOCAL_CACHE_DIR = DATA_DIR / "llm_cache_local"   # kept apart from the Anthropic recordings
+# Google Gemini free tier (used when GEMINI_API_KEY is set and there is no Anthropic key).
+# Free-tier content may be used by Google to improve its products: send demo data only.
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 # PLACEHOLDER prices in USD per million tokens. VERIFY CURRENT PRICING before quoting cost numbers.
 PRICE_PER_MTOK_INPUT = 1.00
 PRICE_PER_MTOK_OUTPUT = 5.00
@@ -88,9 +92,9 @@ def db_path() -> Path:
     return Path(os.environ.get("INVOICE_MATCHER_DB", ROOT / "invoice_matcher.sqlite"))
 
 
-def get_api_key() -> str | None:
-    """Return the Anthropic key from Streamlit secrets or env; never from files in the repo."""
-    key = os.environ.get("ANTHROPIC_API_KEY")
+def get_api_key(name: str = "ANTHROPIC_API_KEY") -> str | None:
+    """Return a key from env or Streamlit secrets; never from files in the repo."""
+    key = os.environ.get(name)
     if key:
         return key
     try:  # only inside a running Streamlit app; st.secrets also raises if no secrets file exists
@@ -104,7 +108,7 @@ def get_api_key() -> str | None:
             return None
         import streamlit as st
 
-        return st.secrets.get("ANTHROPIC_API_KEY")  # type: ignore[no-any-return]
+        return st.secrets.get(name)  # type: ignore[no-any-return]
     except Exception:
         return None
 

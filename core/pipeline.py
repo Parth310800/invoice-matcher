@@ -107,7 +107,7 @@ def process_text(conn: sqlite3.Connection, svc: LLMService, raw_text: str, model
         return _failed(conn, svc, clean, invoice_id, h, "LLM_CAP_REACHED", str(exc), hits)
     except LLMUnavailable as exc:
         observe.log_event(conn, invoice_id, "LLM_UNAVAILABLE", input_hash=h, detail={"reason": str(exc)})
-        return PipelineResult("llm_unavailable", "Live LLM unavailable; use a sample or the structured form.", invoice_id=invoice_id, raw_text=clean)
+        return PipelineResult("llm_unavailable", f"Live LLM unavailable; use a sample or the structured form. Reason: {exc}", invoice_id=invoice_id, raw_text=clean)
     if not outcome.ok:
         r = _failed(conn, svc, clean, invoice_id, h, "EXTRACTION_FAILED", outcome.error or "extraction failed", hits)
         r.extraction_calls = outcome.calls
