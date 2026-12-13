@@ -32,8 +32,13 @@ def next_seq(conn: sqlite3.Connection) -> int:
 
 
 def next_live_id(conn: sqlite3.Connection) -> str:
-    n = conn.execute("SELECT COUNT(*) FROM invoices WHERE source!='seed'").fetchone()[0] + 1
-    return f"LIVE-{n:04d}"
+    """Reserve a new id immediately (atomic), so a slow LLM call cannot hand the same id to two submissions."""
+    while True:
+        n = conn.execute("INSERT INTO live_ids DEFAULT VALUES").lastrowid
+        conn.commit()
+        candidate = f"LIVE-{n:04d}"
+        if not conn.execute("SELECT 1 FROM invoices WHERE invoice_id=?", (candidate,)).fetchone():
+            return candidate  # (skips ids already used by an older database)
 
 
 def match_lines(inv_lines: list[dict], po_lines: list[dict], threshold: float) -> list[int | None]:

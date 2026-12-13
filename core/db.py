@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS audit_log(id INTEGER PRIMARY KEY AUTOINCREMENT, ts TE
 CREATE TABLE IF NOT EXISTS llm_calls(id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, day TEXT, invoice_id TEXT,
   purpose TEXT, prompt_version TEXT, model TEXT, input_tokens INTEGER, output_tokens INTEGER, latency_ms REAL,
   cost_usd REAL, cache_hit INTEGER, status TEXT);
+CREATE TABLE IF NOT EXISTS live_ids(n INTEGER PRIMARY KEY AUTOINCREMENT);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS audit_samples(week TEXT, invoice_id TEXT, verdict TEXT, reviewer TEXT, note TEXT,
   ts TEXT, PRIMARY KEY(week, invoice_id));
