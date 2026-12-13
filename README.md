@@ -74,6 +74,8 @@ Until then these numbers are **not real**: extraction accuracy, schema-failure r
 
 Five click-by-click acceptance cases are in `docs/TEST_CASES.md` (and automated in `tests/`).
 
+**Paste-ready display cases:** `testcases/` holds 20 invoices per route (80 files) with expected results in `testcases/INDEX.md` (regenerate with `python -m eval.make_testcases`). After updating from an older copy, delete `invoice_matcher.sqlite` or use *Reset demo database* so their purchase orders are loaded.
+
 ## Layout
 
 ```

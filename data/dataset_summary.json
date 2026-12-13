@@ -2,8 +2,8 @@
   "n_invoices": 3201,
   "n_demo": 28,
   "n_vendors": 60,
-  "n_pos": 1744,
-  "n_receipts": 5705,
+  "n_pos": 1847,
+  "n_receipts": 5852,
   "split": {
     "train": 2240,
     "holdout": 961

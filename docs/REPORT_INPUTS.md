@@ -11,7 +11,7 @@
 ## 1. Data
 
 - Invoices: 3201 (train 2240, holdout 961); demo samples: 28 (not in history, not in evals)
-- Vendors 60, purchase orders 1744, goods-receipt rows 5705
+- Vendors 60, purchase orders 1847, goods-receipt rows 5852
 - How generated: `python -m data.generate_data`, deterministic (seed 42), 2025-01-01 to 2026-06-30; messy text per invoice in 3 styles (template / informal email / OCR-noisy)
 - **Who labelled: the generator's construction. No human labelled anything** (`label_source = generator`)
 - Split: earlier 70% by date = train, later 30% = holdout; all reported numbers use the holdout
@@ -173,7 +173,7 @@ Rules-only for comparison (same columns, auto-approved n): anomalous_amount 12, 
 
 ## 9. Tests
 
-- `pytest --collect-only`: 58 tests collected in 0.93s; real-API tests are marked `live` and skipped by default.
+- `pytest --collect-only`: 63 tests collected in 0.48s; real-API tests are marked `live` and skipped by default.
 
 ## 10. Cases NOT tested
 

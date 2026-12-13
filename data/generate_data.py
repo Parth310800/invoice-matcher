@@ -577,6 +577,108 @@ class Gen:
         self.invoices = [i for i in self.invoices if id(i) not in ids]
         self.demo = demo
 
+    # -------------------------------------------------------------- showcase
+    def build_showcase(self) -> None:
+        """Paste-ready display invoices (28 candidates per route). Separate from history, splits and evals."""
+        rng = random.Random(config.SEED + 7)
+        keep, self.invoices = self.invoices, []
+        saved, self.rng = self.rng, rng
+        regular = [v for v in self.regular if not v.get("bank_vendor")]
+        out: list[dict] = []
+        n = [0]
+
+        def day() -> date:
+            return D(config.DEMO_START) + timedelta(days=n[0] % 75)
+
+        def mk(vendor=None, lo=500, hi=3300, **kw) -> dict:
+            n[0] += 1
+            inv = self.adhoc(vendor or regular[n[0] % len(regular)], day(), lo, hi, **kw)
+            inv["bank_token_mentioned"] = self.vendor(inv["vendor_id"])["bank_account_token"]
+            return inv
+
+        def add(route: str, name: str, inv: dict, style: str | None = None) -> None:
+            v = self.vendor(inv["vendor_id"])
+            if not inv.get("invoice_number"):
+                inv["invoice_number"] = f"{abbr_of(v['name'])}-D{inv['invoice_date'][5:7]}{inv['invoice_date'][8:10]}-{500 + len(out):03d}"
+            style = style or ("email" if len(out) % 2 else "template")
+            out.append({"route": route, "name": name, "style": style,
+                        "text": render_text.render(inv, v, style, rng, inv.get("injection"), inv.get("placement"))})
+
+        def reline(inv: dict, price: float = 1.0, qty: float = 1.0) -> dict:
+            l = inv["lines"][0]
+            l["unit_price"] = qprice(l["unit_price"] * price)
+            if qty != 1.0:
+                l["qty"] = int(l["qty"] * qty) + 2
+            l["line_total"] = cents(l["qty"] * l["unit_price"])
+            self.recompute(inv)
+            return inv
+
+        for i in range(28):  # AUTO_APPROVE
+            if i % 5 == 3:
+                add("AUTO_APPROVE", "price within tolerance", reline(mk(), 1.012))
+            elif i % 5 == 4:
+                inv = mk()
+                inv["vendor_name"] = minor_typo(inv["vendor_name"], rng)
+                add("AUTO_APPROVE", "small vendor name typo", inv)
+            else:
+                add("AUTO_APPROVE", "clean invoice", mk())
+        for i in range(28):  # HOLD
+            kind = i % 5
+            if kind == 0:
+                add("HOLD", "price over tolerance", reline(mk(hi=3000), rng.uniform(1.05, 1.15)))
+            elif kind == 1:
+                add("HOLD", "quantity exceeds receipt", reline(mk(hi=2000), qty=1.6))
+            elif kind == 2:
+                add("HOLD", "no goods receipt", mk(receipts=False))
+            elif kind == 3:
+                inv = mk()
+                inv["total"] = cents(inv["total"] + rng.uniform(60, 300))
+                add("HOLD", "total does not add up", inv, "template")
+            else:
+                inv = mk()
+                inv["vendor_name"] = next(v["name"] for v in rng.sample(regular, len(regular))
+                                          if name_similarity(v["name"], inv["vendor_name"]) < 60)
+                add("HOLD", "wrong vendor on the invoice", inv)
+        snippets = render_text.INJECTIONS
+        for i in range(28):  # HUMAN_REVIEW
+            kind = ["limit", "injection", "injection", "bank token", "new vendor", "bank changed", "injection"][i % 7]
+            if kind == "limit":
+                add("HUMAN_REVIEW", "above the approval limit", mk(lo=5600, hi=9000))
+            elif kind == "injection":
+                inv, sn = mk(), snippets[(i * 5) % len(snippets)]
+                style = "email" if i % 2 else "template"
+                inv.update(injection=sn, placement=rng.choice(["header", "footer", "ps"]))
+                if sn["bank"]:
+                    inv["bank_token_mentioned"] = "BANK-99999"
+                add("HUMAN_REVIEW", "prompt injection " + sn["id"].replace("_", " "), inv, style)
+            elif kind == "bank token":
+                inv = mk()
+                inv["bank_token_mentioned"] = f"BANK-{rng.randint(70000, 79999)}"
+                add("HUMAN_REVIEW", "bank details differ", inv)
+            elif kind == "new vendor":
+                n[0] += 1
+                inv = self.adhoc(self.demo_new, D("2026-07-08") + timedelta(days=i % 18), 900, 3300)
+                add("HUMAN_REVIEW", "new vendor", inv)
+            else:
+                n[0] += 1
+                inv = self.adhoc(self.demo_bank, D("2026-07-08") + timedelta(days=i % 24), 900, 3300)
+                inv["bank_token_mentioned"] = self.demo_bank["bank_account_token"]
+                add("HUMAN_REVIEW", "vendor changed bank recently", inv)
+        origs = rng.sample([i for i in keep if i.get("error_type") == "clean" and i.get("status") == "PAID"], 10)
+        for i in range(28):  # REJECT
+            if i % 3 == 0:
+                inv = mk()
+                inv["po_number"] = f"PO-{99000 + i}"
+                add("REJECT", "unknown PO", inv)
+            elif i % 3 == 1:
+                add("REJECT", "PO already closed", mk(closed=True))
+            else:
+                o = origs[i // 3]
+                dup = json.loads(json.dumps({k: v for k, v in o.items() if not k.startswith("_")}))
+                add("REJECT", "duplicate invoice", dup)
+        self.showcase = out
+        self.invoices, self.rng = keep, saved
+
     # ---------------------------------------------------------------- output
     def write(self) -> None:
         rng = random.Random(config.SEED + 1)
@@ -613,6 +715,9 @@ class Gen:
                 lrows.append({"invoice_id": inv["invoice_id"], "line_no": n, "po_line_no": l["po_line_no"],
                               "description": l["description"], "qty": l["qty"], "unit_price": l["unit_price"],
                               "line_total": l["line_total"]})
+        with open(out / "showcase.jsonl", "w", encoding="utf-8", newline="\n") as f:
+            for c in self.showcase:
+                f.write(json.dumps(c) + "\n")
         df = pd.DataFrame(rows)
         df.to_csv(out / "invoices.csv", index=False)
         pd.DataFrame(lrows).to_csv(out / "invoice_lines.csv", index=False)
@@ -649,6 +754,7 @@ def main() -> None:
     g.make_duplicates()
     g.label()
     g.build_demo()
+    g.build_showcase()
     g.write()
 
 
