@@ -55,6 +55,11 @@ def fmt_money(x) -> str:
     return f"${float(x):,.2f}"
 
 
+def plain(text: str) -> str:
+    """Streamlit markdown treats $...$ as math, which garbles money amounts: escape the dollar signs."""
+    return (text or "").replace("$", "\\$")
+
+
 def show_result(res: pipeline.PipelineResult) -> None:
     if res.status == "input_rejected":
         st.error(f"Input rejected before any LLM call: {res.message}")
@@ -88,7 +93,7 @@ def show_result(res: pipeline.PipelineResult) -> None:
             st.dataframe(pd.DataFrame(inv["lines"]), hide_index=True, use_container_width=True)
         if inv.get("recomputed"):
             rc = inv["recomputed"]
-            st.caption(f"Recomputed by code: subtotal {fmt_money(rc['subtotal'])}, expected tax {fmt_money(rc['expected_tax'])}, total {fmt_money(rc['total'])}.")
+            st.caption(plain(f"Recomputed by code: subtotal {fmt_money(rc['subtotal'])}, expected tax {fmt_money(rc['expected_tax'])}, total {fmt_money(rc['total'])}."))
     if d.rule_results:
         st.markdown("**Rule results**")
         st.dataframe(pd.DataFrame([{"rule": r.rule, "result": "pass" if r.passed else "FAIL", "reason code": r.reason_code or "",
@@ -102,10 +107,10 @@ def show_result(res: pipeline.PipelineResult) -> None:
     if res.guard_events:
         st.markdown("**Guards that fired**")
         for e in res.guard_events:
-            st.warning(f"{e.guard}: {e.detail}")
+            st.warning(plain(f"{e.guard}: {e.detail}"))
     if res.explanation:
         st.markdown(f"**Reviewer summary** (source: {res.explanation['source']}; display-only, cannot change the route)")
-        st.info(res.explanation["summary"])
+        st.info(plain(res.explanation["summary"]))
         st.markdown("**Draft email to the vendor** (never sent by the system; use the copy icon)")
         st.code(res.explanation["vendor_email"], language=None)
 
@@ -209,7 +214,7 @@ def page_queue(conn) -> None:
             st.dataframe(pd.DataFrame([{"reason": r["code"], "meaning": REASON_TEXT.get(r["code"], ""), "detail": r["detail"], "source": r["source"]} for r in reasons]),
                          hide_index=True, use_container_width=True)
             if q["explanation"]:
-                st.info(q["explanation"])
+                st.info(plain(q["explanation"]))
                 st.code(q["draft_email"] or "", language=None)
             raw = conn.execute("SELECT text FROM invoice_texts WHERE invoice_id=?", (iid,)).fetchone()
             if raw:
@@ -372,7 +377,7 @@ def page_settings(conn, svc: LLMService) -> None:
     st.subheader("LLM")
     st.write(mode_badge(svc))
     st.write(f"LLM calls today: **{observe.llm_calls_today(conn)}** of cap **{db.get_setting(conn, 'llm_daily_call_cap')}** "
-             f"(every request counts, cache hits included). Spend today: ${observe.llm_spend_today(conn):.4f}. Model: {config.LLM_MODEL}.")
+             f"(every request counts, cache hits included). Spend today: \\${observe.llm_spend_today(conn):.4f}. Model: {svc.model_name if svc.client else 'none'}.")
     st.subheader("Who owns each setting")
     st.table(pd.DataFrame([
         ("Kill switch", "Finance controller (or the audit-sample stop rule, automatically)"),
